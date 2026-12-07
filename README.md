@@ -1,0 +1,51 @@
+# kittu-channel-github
+
+A channel plugin for Kittu: a GitHub App's webhooks in, and the code host the core reads pull requests through. GitHub is no task's origin: a webhook only wakes the core's change watch for the pull request it names (the watch's own reads are the source of truth), and the plugin answers no lines.
+
+It offers Kittu's core:
+
+- **the code host**: the pull request, its reviews (trusted = owner, member or collaborator), their line comments and the head's checks (failed only for a real failure), read with an installation token minted per repository;
+- **a watch** on the core's alarm: `uninstall` (every 15 min, and at once when an `installation.created` webhook wakes it): an installation made since the watch first ran, on an account that no route's repository names, is removed with the App JWT (retried for 24 h, one DM).
+
+Nothing here logs a body, a token or a JWT.
+
+## Files
+
+| File | What |
+| --- | --- |
+| `index.ts` | the plugin module (`export default`: kind `github`, verify, normalize, `codeHost`, the `uninstall` watch), `codeHostOf` |
+| `client.ts` | the App client (the JWT, the installation lookup per owner, token mints, the REST reads, the installations list and removal) |
+| `uninstall.ts` | the uninstall watch |
+| `channel-contract.ts` | a byte copy of Kittu's channel contract; the only thing the plugin imports from Kittu |
+| `test/index.test.ts`, `test/client.test.ts` | unit tests (verify, normalize, the code host's mapping; the App client on a fake API) |
+| `test/hub-github.test.ts` | the host suite: the uninstall watch on Kittu's hub |
+
+## Secrets and vars
+
+| Name | Kind | What |
+| --- | --- | --- |
+| `GITHUB_WEBHOOK_SECRET_JOBS` | secret | the App's webhook secret (one for every workspace) |
+| `GITHUB_APP_PRIVATE_KEY` | secret | the App's private key (PEM, PKCS#1 or PKCS#8) |
+| `GITHUB_APP_ID` | var | the App's id |
+
+## GitHub App setup
+
+1. A GitHub App with the webhook URL `https://<your Worker>/github-webhook` and a webhook secret. Repository permissions: Pull requests and Checks, read (Metadata is always read). Events: Pull request, Pull request review, Pull request review comment and Check suite (installation events reach every App).
+2. Generate a private key. Install the App on the accounts whose repositories your routes name, after their `route` lines are deployed (an installation on an account no route names is removed).
+
+## Add it to a Kittu instance
+
+1. **Lock line.** In the Kittu repo, add to `hub/channels.lock` (a reviewed core change: the plugin runs in the Worker beside every secret):
+   ```
+   github https://github.com/<owner>/kittu-channel-github.git <40-hex commit sha>
+   ```
+   The line's order matters: the first installed channel that offers a capability (code host, tracker, owner DM, chat home check) is the one the core uses.
+2. **Install.** `bash scripts/plugins.sh --lock hub/channels.lock --dir hub/channels --registry` installs it at that commit into `hub/channels/github/` and regenerates `hub/channels/registry.gen.ts`. `bash scripts/ci.sh` and the Worker's deploy script do this themselves; a deploy installs pinned commits only.
+3. **Secrets and vars** (below) on the Worker, and the webhook URL `https://<your Worker>/github-webhook` in the github app's settings.
+4. **Before the commit is pushed**, Kittu's gate can take it from a local clone: `KITTU_PLUGIN_SRC=github=<path of this clone> bash scripts/ci.sh`.
+
+## Develop
+
+`npm ci`, then `npm test` and `npm run typecheck` run the unit tests (`test/*.test.ts`). The host suites (`test/hub-*.test.ts`) run the plugin on Kittu's in-process hub: they import `../../../src` and `../../../test`, so they run only inside a Kittu checkout, where Kittu's hub suite runs every test of this repo.
+
+`channel-contract.ts` is a byte copy of Kittu's `hub/src/channel-contract.ts` (Kittu's `hub/test/channels.test.ts` fails when they differ). Change it in Kittu first, then copy it here.
