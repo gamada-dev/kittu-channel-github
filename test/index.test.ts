@@ -97,6 +97,8 @@ describe("the code host (codeHostOf)", () => {
     expect(posted[0]).toBe("ask @\u200balice and @\u200borg/team, mail a@\u200bb.c");
     await h.comment("o/r", 1, "x".repeat(70_000));
     expect(posted[1]).toHaveLength(60_000);
+    await h.comment("o/r", 1, "see ![shot](https://e.x/a.png) and ![ref][1] and <IMG src=\"https://e.x/b.png\" /> [a link](https://e.x) !not");
+    expect(posted[2]).toBe("see  and  and  [a link](https://e.x) !not"); // images gone, links kept
     expect(await codeHostOf(() => { throw new Error("no GitHub App"); }).comment("o/r", 1, "x")).toBe("failed");
   });
   it("an issue_comment on a pull request wakes its change; one on an issue wakes nothing", async () => {

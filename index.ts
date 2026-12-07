@@ -49,8 +49,10 @@ export const TRUSTED = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 export const FAILED = new Set(["failure", "timed_out", "startup_failure"]);
 const PR_URL = /^https:\/\/github\.com\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)\/pull\/([0-9]{1,9})$/;
 
-/** A comment's text as Kittu posts it: no mention pings anyone (`@` + a zero-width space), capped under GitHub's limit. */
-export const commentText = (s: string): string => s.replace(/@(?=[A-Za-z0-9])/g, "@\u200b").slice(0, COMMENT_MAX);
+/** A markdown image (`![alt](url)`, `![alt][ref]`) or an HTML `<img>`: GitHub would fetch its URL through its image proxy, so Kittu's text never carries one. */
+const IMAGE = /!\[[^\]\n]*\](?:\([^)\n]*\)|\[[^\]\n]*\])|<img\b[^>]*>/gi;
+/** A comment's text as Kittu posts it: no image, no mention pings anyone (`@` + a zero-width space), capped under GitHub's limit. */
+export const commentText = (s: string): string => s.replace(IMAGE, "").replace(/@(?=[A-Za-z0-9])/g, "@\u200b").slice(0, COMMENT_MAX);
 
 /** The code host over a per-repository client (`gh`; tests pass a fake): the core's neutral shapes. `appId`: this instance's App, whose comments are its own (`self`). */
 export function codeHostOf(gh: (repo: string) => GitHubLike, appId?: string): CodeHost {
