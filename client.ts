@@ -1,6 +1,6 @@
 // The GitHub channel's App client (the App JWT, the installation of each repository owner, and the installation tokens, in WebCrypto). Tokens are never logged, and no error carries a body.
-// It mints only a read token (checks, pull requests, contents: read; one repository, 1 h); it stays in memory and is minted again on a 401; there is no write
-// token. The installation is looked up per owner: one App serves every owner it is installed on.
+// Two tokens per repository, each for that one repository and kept in memory: a read token (checks, pull requests, contents: read), minted again on a 401, for every read; and a write token
+// (pull requests: write) only for a conversation comment, kept while it has more than 10 min left. The installation is looked up per owner: one App serves every owner it is installed on.
 
 /** What the code host reads of one pull request, per repository; tests inject a fake. */
 export interface GitHubLike {
@@ -11,6 +11,10 @@ export interface GitHubLike {
   listReviewComments(n: number, reviewId: number): Promise<{ path: string; line: number | null; body: string; inReplyTo?: number | null }[]>;
   /** The reviews of a pull request, oldest first, at most 300: the newest ones when there are more. `submittedAt` null = not submitted yet (a pending review). Throws GitHubNoAccess when the App cannot read the repository. */
   listReviews(n: number): Promise<{ id: number; state: string; body: string; login: string; association: string; submittedAt: string | null }[]>;
+  /** The conversation comments of a pull request (its issue's) last updated at or after `since`, by id, at most 300. `appId` = the App that posted it (null: a person). */
+  listIssueComments(n: number, since: string): Promise<{ id: number; createdAt: string; body: string; login: string; association: string; appId: number | null }[]>;
+  /** One conversation comment with the write token. "refused": the write token's permission is not granted to the installation (the mint answers 422) or the post answers 403. Never throws. */
+  postComment(n: number, body: string): Promise<"ok" | "refused" | "failed">;
 }
 
 /** Thrown when the App has no installation on the repository's owner: the change watch marks the row `no-access` and asks again hourly. */
@@ -24,7 +28,9 @@ export class GitHubNoAccess extends Error {
 const API = "https://api.github.com";
 const TIMEOUT_MS = 15_000;
 const UA = "kittu-jobs";
-/** Pages of 100 read at most (300 items): reviews, line comments, check runs. */
+/** A write token is minted again when it has less than this left (GitHub's last 1 h). */
+const WRITE_MARGIN_MS = 10 * 60_000;
+/** Pages of 100 read at most (300 items): reviews, line comments, check runs, conversation comments. */
 const PAGES = 3;
 
 export class GitHubError extends Error {
@@ -167,6 +173,7 @@ export function appOf(db: object, env: object): { auth: GitHubAppAuth; repo(repo
 
 export class GitHubApp implements GitHubLike {
   private read?: string;
+  private write?: { token: string; expiresAt: number };
   private o: Opts;
 
   constructor(o: Opts) {
@@ -175,11 +182,22 @@ export class GitHubApp implements GitHubLike {
 
   /** The read token of this repository: read permissions only. */
   private async mint(): Promise<{ token: string; expiresAt: number }> {
-    const id = await this.o.app.installation(this.o.repo);
-    const res = await this.o.app.call("POST", `/app/installations/${id}/access_tokens`, await this.o.app.jwt(), { repositories: [this.o.repo.split("/")[1]], permissions: { checks: "read", pull_requests: "read", contents: "read" } });
+    const res = await this.mintRes({ checks: "read", pull_requests: "read", contents: "read" });
     // 404: the owner's installation is gone or moved (looked up again next time); 422: the installation does not include this repository (an App on selected repositories). Both are no access, not a missing PR.
-    if (res.status === 404) this.o.app.forget(this.o.repo);
     if (res.status === 404 || res.status === 422) throw new GitHubNoAccess();
+    return this.token(res);
+  }
+
+  /** A token of this repository with `permissions`: the mint's answer. A 404 forgets the owner's installation. */
+  private async mintRes(permissions: Record<string, string>): Promise<Response> {
+    const id = await this.o.app.installation(this.o.repo);
+    const res = await this.o.app.call("POST", `/app/installations/${id}/access_tokens`, await this.o.app.jwt(), { repositories: [this.o.repo.split("/")[1]], permissions });
+    if (res.status === 404) this.o.app.forget(this.o.repo);
+    return res;
+  }
+
+  /** A 201 mint's token and its expiry; throws on any other answer. */
+  private async token(res: Response): Promise<{ token: string; expiresAt: number }> {
     if (res.status !== 201) throw new GitHubError(res.status);
     const j = (await res.json()) as { token?: string; expires_at?: string };
     if (!j.token || !j.expires_at) throw new GitHubError(502);
@@ -206,6 +224,59 @@ export class GitHubApp implements GitHubLike {
       return { json: await res.json(), link: res.headers.get("link") ?? "" };
     }
     throw new GitHubError(401);
+  }
+
+  /** The write token of this repository (pull requests: write, nothing else), or "refused" when the installation was not granted it (422: the App's permission is not accepted there; the read
+   * mint of the same repository works, so this is not missing access). Throws on anything else (a 404: no access). */
+  private async writeToken(): Promise<string | "refused"> {
+    if (this.write && this.write.expiresAt - this.o.app.now() > WRITE_MARGIN_MS) return this.write.token;
+    this.write = undefined;
+    const res = await this.mintRes({ pull_requests: "write" });
+    if (res.status === 422) {
+      await res.body?.cancel().catch(() => {});
+      return "refused";
+    }
+    this.write = await this.token(res);
+    return this.write.token;
+  }
+
+  async postComment(n: number, body: string): Promise<"ok" | "refused" | "failed"> {
+    try {
+      for (let i = 0; i < 2; i++) {
+        const token = await this.writeToken();
+        if (token === "refused") return "refused";
+        const res = await this.o.app.call("POST", `/repos/${this.o.repo}/issues/${n}/comments`, token, { body });
+        await res.body?.cancel().catch(() => {});
+        if (res.status === 201) return "ok";
+        if (res.status === 401 && i === 0) {
+          this.write = undefined; // revoked or expired early: minted again once
+          continue;
+        }
+        return res.status === 403 ? "refused" : "failed";
+      }
+      return "failed";
+    } catch {
+      return "failed";
+    }
+  }
+
+  /** `since` filters on the comment's last update (GitHub's rule), so a newer comment is always there; GitHub lists them by id. */
+  async listIssueComments(n: number, since: string): Promise<{ id: number; createdAt: string; body: string; login: string; association: string; appId: number | null }[]> {
+    const out: { id: number; createdAt: string; body: string; login: string; association: string; appId: number | null }[] = [];
+    for (let page = 1; page <= PAGES; page++) {
+      const j = (await this.get(`/repos/${this.o.repo}/issues/${n}/comments?since=${encodeURIComponent(since)}&per_page=100&page=${page}`)) as {
+        id?: unknown; created_at?: unknown; body?: unknown; user?: { login?: unknown } | null; author_association?: unknown; performed_via_github_app?: { id?: unknown } | null;
+      }[];
+      if (!Array.isArray(j)) throw new GitHubError(502);
+      for (const c of j)
+        if (typeof c.id === "number" && typeof c.created_at === "string")
+          out.push({
+            id: c.id, createdAt: c.created_at, body: typeof c.body === "string" ? c.body : "", login: String(c.user?.login ?? ""), association: String(c.author_association ?? ""),
+            appId: typeof c.performed_via_github_app?.id === "number" ? c.performed_via_github_app.id : null,
+          });
+      if (j.length < 100) break;
+    }
+    return out;
   }
 
   async getPull(n: number): Promise<{ state: string; merged: boolean; baseRef: string; headRef: string; headSha: string; headRepo: string; private: boolean | null }> {

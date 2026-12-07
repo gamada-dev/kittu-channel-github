@@ -79,6 +79,31 @@ describe("the code host (codeHostOf)", () => {
       { name: "test", done: true, failed: true }, { name: "lint", done: true, failed: false }, { name: "build", done: false, failed: false }, { name: "e2e", done: true, failed: true },
     ]);
   });
+  it("maps conversation comments (trusted as a review's author; `self` = posted by this instance's App) and posts a comment with its mentions broken and its length capped", async () => {
+    const posted: string[] = [];
+    const talk = {
+      ...gh,
+      listIssueComments: async () => [
+        { id: 1, createdAt: "2026-12-07T10:00:00Z", body: "@kittu please", login: "owner", association: "OWNER", appId: null },
+        { id: 2, createdAt: "2026-12-07T10:00:01Z", body: "Kittu was busy", login: "app[bot]", association: "NONE", appId: 123 },
+        { id: 3, createdAt: "2026-12-07T10:00:02Z", body: "other app", login: "ci[bot]", association: "NONE", appId: 999 },
+      ],
+      postComment: async (_n: number, body: string) => (posted.push(body), "ok" as const),
+    } as unknown as GitHubLike;
+    const h = codeHostOf(() => talk, "123");
+    expect((await h.listComments("o/r", 1, "2026-12-07T09:00:00Z")).map((c) => [c.id, c.author, c.trusted, c.self])).toEqual([[1, "owner", true, false], [2, "app[bot]", false, true], [3, "ci[bot]", false, false]]);
+    expect((await codeHostOf(() => talk).listComments("o/r", 1, "x")).every((c) => !c.self)).toBe(true); // no App id: nothing is its own
+    expect(await h.comment("o/r", 1, "ask @alice and @org/team, mail a@b.c")).toBe("ok");
+    expect(posted[0]).toBe("ask @\u200balice and @\u200borg/team, mail a@\u200bb.c");
+    await h.comment("o/r", 1, "x".repeat(70_000));
+    expect(posted[1]).toHaveLength(60_000);
+    expect(await codeHostOf(() => { throw new Error("no GitHub App"); }).comment("o/r", 1, "x")).toBe("failed");
+  });
+  it("an issue_comment on a pull request wakes its change; one on an issue wakes nothing", async () => {
+    const ev = (issue: object) => normalize({ action: "created", repository: { full_name: "A/B" }, issue, comment: { id: 5 }, installation: { id: 1 } }, { "x-github-event": "issue_comment", "x-github-delivery": "d" });
+    expect((await ev({ number: 7, pull_request: { url: "x" } })).change).toEqual({ repo: "a/b", number: 7 });
+    expect((await ev({ number: 7 })).change).toBeUndefined();
+  });
   it("an installation.created event wakes the uninstall watch; other installation actions do not", async () => {
     const ev = (action: string) => normalize({ action, installation: { id: 1 } }, { "x-github-event": "installation", "x-github-delivery": "d" });
     expect((await ev("created")).runWatch).toBe("uninstall");

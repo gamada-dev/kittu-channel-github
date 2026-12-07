@@ -265,3 +265,69 @@ describe("GitHubAppAuth: the installations of the App (the uninstall watch's lis
     expect(p.private).toBe(true);
   });
 });
+
+describe("the PR conversation: comments read with the read token, posted with a write token (pull requests: write)", () => {
+  const READ = { "POST /app/installations/456/access_tokens": () => Response.json({ token: "ghs_read", expires_at: "2026-11-07T10:00:00Z" }, { status: 201 }) };
+  const raw = (id: number, o: Record<string, unknown> = {}) => ({ id, created_at: `2026-12-07T10:00:${String(id % 60).padStart(2, "0")}Z`, body: `c${id}`, user: { login: "owner" }, author_association: "OWNER", ...o });
+
+  it("lists a pull request's conversation comments since a time, paged (at most 300), with the App that posted each", async () => {
+    let page = 0;
+    const { seen, f } = fake({
+      ...READ,
+      "GET /repos/acme/kittu/issues/7/comments": () => {
+        page++;
+        return Response.json(page < 4 ? Array.from({ length: 100 }, (_, i) => raw(page * 1000 + i, i === 0 ? { performed_via_github_app: { id: 123 } } : {})) : []);
+      },
+    });
+    const out = await app(f).listIssueComments(7, "2026-12-07T09:59:59Z");
+    expect(out).toHaveLength(300);
+    expect(page).toBe(3);
+    expect(out[0]).toEqual({ id: 1000, createdAt: "2026-12-07T10:00:40Z", body: "c1000", login: "owner", association: "OWNER", appId: 123 });
+    expect(out[1].appId).toBeNull();
+    const u = new URL(seen.find((s) => s.url.includes("/issues/7/comments"))!.url);
+    expect([u.searchParams.get("since"), u.searchParams.get("per_page"), u.searchParams.get("page")]).toEqual(["2026-12-07T09:59:59Z", "100", "1"]);
+    expect(JSON.parse(after(seen)[0].body).permissions).toEqual({ checks: "read", pull_requests: "read", contents: "read" }); // reading needs no write token
+  });
+
+  it("posts with a one-repository write token (pull requests: write only), kept in memory while it has more than 10 min left", async () => {
+    const { seen, f } = fake({
+      "POST /app/installations/456/access_tokens": () => Response.json({ token: "ghs_write_0", expires_at: new Date(1_700_000_000_000 + 3_600_000).toISOString() }, { status: 201 }),
+      "POST /repos/acme/kittu/issues/7/comments": () => new Response("{}", { status: 201 }),
+    });
+    const a = app(f);
+    expect(await a.postComment(7, "hello")).toBe("ok");
+    expect(await a.postComment(7, "again")).toBe("ok");
+    const tokens = after(seen).filter((s) => s.url.endsWith("/access_tokens"));
+    expect(tokens).toHaveLength(1);
+    expect(JSON.parse(tokens[0].body)).toEqual({ repositories: ["kittu"], permissions: { pull_requests: "write" } });
+    const posts = seen.filter((s) => s.url.endsWith("/issues/7/comments"));
+    expect(posts.map((p) => JSON.parse(p.body))).toEqual([{ body: "hello" }, { body: "again" }]);
+    expect(posts[0].headers.get("authorization")).toBe("Bearer ghs_write_0");
+  });
+
+  it("a write token with less than 10 min left is minted again", async () => {
+    let n = 0;
+    const { seen, f } = fake({
+      "POST /app/installations/456/access_tokens": () => Response.json({ token: `w${++n}`, expires_at: new Date(1_700_000_000_000 + 5 * 60_000).toISOString() }, { status: 201 }),
+      "POST /repos/acme/kittu/issues/7/comments": () => new Response("{}", { status: 201 }),
+    });
+    const a = app(f);
+    await a.postComment(7, "x");
+    await a.postComment(7, "y");
+    expect(seen.filter((s) => s.url.endsWith("/access_tokens"))).toHaveLength(2);
+  });
+
+  it("a write mint answered 422 (the permission is not accepted on the installation) and a post answered 403 are refused; a 404 mint or another error is failed; a 401 post mints again once", async () => {
+    const mint = (status: number) => ({ "POST /app/installations/456/access_tokens": () => (status === 201 ? Response.json({ token: "w", expires_at: "2026-11-07T10:00:00Z" }, { status }) : new Response("{}", { status })) });
+    const post = (status: number) => ({ "POST /repos/acme/kittu/issues/7/comments": () => new Response("{}", { status }) });
+    expect(await app(fake({ ...mint(422), ...post(201) }).f).postComment(7, "x")).toBe("refused");
+    expect(await app(fake({ ...mint(201), ...post(403) }).f).postComment(7, "x")).toBe("refused");
+    expect(await app(fake({ ...mint(404), ...post(201) }).f).postComment(7, "x")).toBe("failed");
+    expect(await app(fake({ ...mint(201), ...post(500) }).f).postComment(7, "x")).toBe("failed");
+    expect(await app((async () => { throw new TypeError("network"); }) as typeof fetch).postComment(7, "x")).toBe("failed");
+    let first = true;
+    const again = fake({ ...mint(201), "POST /repos/acme/kittu/issues/7/comments": () => new Response("{}", { status: first && !(first = false) ? 401 : 201 }) });
+    expect(await app(again.f).postComment(7, "x")).toBe("ok");
+    expect(again.seen.filter((s) => s.url.endsWith("/access_tokens"))).toHaveLength(2);
+  });
+});

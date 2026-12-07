@@ -1,13 +1,16 @@
 // The GitHub channel. The GitHub App's webhooks: the signature, and the body as a stored event that wakes the change watch or the uninstall watch.
-// No event feeds a task here: a task's pull request is the core's change watch's, which reads it through this channel's code host (the webhook only wakes it, D5); the uninstall watch is
-// ./uninstall.ts. GitHub is no task's origin, so its outbound answers nothing.
+// No event feeds a task here: a task's pull request is the core's change watch's, which reads it through this channel's code host (the webhook only wakes it, D5), its conversation comments
+// included (an `issue_comment` on a pull request wakes it too); the core decides what a comment is. The code host also posts the core's comments on a pull request (with a write token).
+// The uninstall watch is ./uninstall.ts. GitHub is no task's origin, so its outbound answers nothing.
 import type { ChannelEvent, ChannelModule, CodeHost, Env, Host, Json } from "./channel-contract.ts";
 import { appOf, type GitHubLike } from "./client.ts";
 import { appCalls, UNINSTALL_EVERY_MS, uninstallRun } from "./uninstall.ts";
 
 const SECRET = "GITHUB_WEBHOOK_SECRET_JOBS";
 /** The events whose watched pull request is read at once. */
-const WAKES = ["pull_request", "pull_request_review", "pull_request_review_comment", "check_suite"];
+const WAKES = ["pull_request", "pull_request_review", "pull_request_review_comment", "check_suite", "issue_comment"];
+/** GitHub's limit on a comment is 65,536 characters. */
+const COMMENT_MAX = 60_000;
 
 const enc = new TextEncoder();
 const hex = (b: ArrayBuffer): string => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
@@ -34,6 +37,7 @@ function changeOf(event: string, j: Json): ChannelEvent["change"] | undefined {
     const numbers = (Array.isArray(j.check_suite?.pull_requests) ? j.check_suite.pull_requests : []).map((p: { number?: unknown }) => p?.number).filter((n: unknown): n is number => Number.isInteger(n)).slice(0, 20);
     return { repo, sha, numbers };
   }
+  if (event === "issue_comment") return j.issue?.pull_request && Number.isInteger(j.issue?.number) ? { repo, number: j.issue.number } : undefined; // a pull request's conversation, not an issue's
   const number = j.pull_request?.number;
   if (!Number.isInteger(number)) return undefined;
   return { repo, number, ...(event === "pull_request" && j.action === "reopened" ? { reopened: true } : {}) };
@@ -45,8 +49,12 @@ export const TRUSTED = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 export const FAILED = new Set(["failure", "timed_out", "startup_failure"]);
 const PR_URL = /^https:\/\/github\.com\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)\/pull\/([0-9]{1,9})$/;
 
-/** The code host over a per-repository client (`gh`; tests pass a fake): the core's neutral shapes. */
-export function codeHostOf(gh: (repo: string) => GitHubLike): CodeHost {
+/** A comment's text as Kittu posts it: no mention pings anyone (`@` + a zero-width space), capped under GitHub's limit. */
+export const commentText = (s: string): string => s.replace(/@(?=[A-Za-z0-9])/g, "@\u200b").slice(0, COMMENT_MAX);
+
+/** The code host over a per-repository client (`gh`; tests pass a fake): the core's neutral shapes. `appId`: this instance's App, whose comments are its own (`self`). */
+export function codeHostOf(gh: (repo: string) => GitHubLike, appId?: string): CodeHost {
+  const self = appId && /^[0-9]+$/.test(appId) ? Number(appId) : null;
   return {
     parseChange(url) {
       const m = PR_URL.exec(url);
@@ -67,6 +75,18 @@ export function codeHostOf(gh: (repo: string) => GitHubLike): CodeHost {
     },
     async listChecks(repo, ref) {
       return (await gh(repo).listCheckRuns(ref)).map((c) => ({ name: c.name, done: c.status === "completed", failed: FAILED.has(c.conclusion ?? "") }));
+    },
+    async listComments(repo, n, since) {
+      return (await gh(repo).listIssueComments(n, since)).map((c) => ({
+        id: c.id, createdAt: c.createdAt, body: c.body, author: c.login, trusted: TRUSTED.has(c.association), self: self !== null && c.appId === self,
+      }));
+    },
+    async comment(repo, n, body) {
+      try {
+        return await gh(repo).postComment(n, commentText(body));
+      } catch {
+        return "failed"; // no App configured
+      }
     },
   };
 }
@@ -118,7 +138,7 @@ const github: ChannelModule = {
     };
   },
   outbound: () => ({ notify: async () => false }),
-  codeHost: (host, env) => codeHostOf(client(host, env)),
+  codeHost: (host, env) => codeHostOf(client(host, env), String((env as Record<string, unknown>).GITHUB_APP_ID ?? "")),
   watches: [
     {
       name: "uninstall", everyMs: UNINSTALL_EVERY_MS, ready: (_host, env) => set(env, "GITHUB_APP_ID") && set(env, "GITHUB_APP_PRIVATE_KEY"),
