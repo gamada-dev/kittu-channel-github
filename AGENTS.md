@@ -1,6 +1,6 @@
 # Working on kittu-channel-github (for agents)
 
-A Kittu channel plugin: GitHub webhooks in, a task's lines out (see [README.md](README.md)). Public and generic: no instance's ids, organization or team ids, workspace names, URLs, emails or secret-store item names here; tests use made-up values.
+A Kittu channel plugin: GitHub App webhooks in, and the pull request reads the core's change watch makes (see [README.md](README.md)). Public and generic: no instance's ids, organization or team ids, workspace names, URLs, emails or secret-store item names here; tests use made-up values.
 
 | What | Command |
 | --- | --- |

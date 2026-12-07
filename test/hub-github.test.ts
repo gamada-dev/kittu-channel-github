@@ -1,4 +1,4 @@
-// CYR-117: the hub removes a GitHub App installation made on an account no route names (the GitHub channel's `uninstall` watch, uninstall.ts). The watch lists the App's installations
+// The hub removes a GitHub App installation made on an account no route names (the GitHub channel's `uninstall` watch, uninstall.ts). The watch lists the App's installations
 // itself, every 15 min and when an `installation.created` webhook wakes it; each installation made since `uninstall_since` is judged once (an `app_uninstall` row, never pruned).
 // First the judgement and the removals with injected App calls (`uninstallRun`), then the production path (real hub, `appCalls` with a real JWT on a faked api.github.com).
 import { codeRef } from "../../../test/fake-github";
@@ -36,7 +36,7 @@ const newVersion = (s: FakeState, st: ReturnType<typeof emptyState>) => s.db.pre
 
 function world(opts: { routes?: ReturnType<typeof route>[]; env?: Partial<Env> } = {}) {
   const state = fakeState();
-  seedConfig(state, { workspaces: [WS], routes: opts.routes ?? [route("cyr", "Beta-Dev/kittu")] });
+  seedConfig(state, { workspaces: [WS], routes: opts.routes ?? [route("dev", "Beta-Dev/kittu")] });
   const env = { ALLOWED_EMAIL: "m@example.com", GITHUB_WEBHOOK_SECRET_JOBS: "gh", GITHUB_APP_PRIVATE_KEY: PEM, GITHUB_APP_ID: "7", ...opts.env } as Env;
   const hub = new JobHub(state.storage, env, state.scheduler);
   hub.svDeps = { code: codeRef(() => ({}) as never), dm: async () => {}, limits: async () => ({ maxThreads: 1, costCap: 10, proactive: false }) };
@@ -167,7 +167,7 @@ describe("the judgement", () => {
     installs = [inst("7", "Newowner", T0 + MIN)];
     await u.run(5 * MIN);
     expect(tableRows(u.state)).toMatchObject([{ installation_id: "7", done_at: null, fail_since: T0 + 5 * MIN }]);
-    newVersion(u.state, { ...emptyState(), workspaces: [WS], routes: [route("cyr", "Beta-Dev/kittu"), route("new", "newowner/app")] });
+    newVersion(u.state, { ...emptyState(), workspaces: [WS], routes: [route("dev", "Beta-Dev/kittu"), route("new", "newowner/app")] });
     removals = [];
     await u.run(15 * MIN + 40_000); // past the config memo
     expect(removals).toEqual([]);

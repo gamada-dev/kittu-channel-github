@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { GitHubApp, GitHubAppAuth, GitHubError, GitHubNoAccess, pemToPkcs8 } from "../client.ts";
+import { codeHostOf } from "../index.ts";
 
 const pair = (await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"])) as CryptoKeyPair;
 const pkcs8 = new Uint8Array((await crypto.subtle.exportKey("pkcs8", pair.privateKey)) as ArrayBuffer);
@@ -38,7 +39,7 @@ describe("pemToPkcs8", () => {
 });
 
 describe("GitHubApp", () => {
-  it("signs an RS256 app JWT that verifies, and mints a one-repo token with read permissions only (no write token since phase 3)", async () => {
+  it("signs an RS256 app JWT that verifies, and mints a one-repo token with read permissions only (never a write token)", async () => {
     const { seen, f } = fake({
       "POST /app/installations/456/access_tokens": () => Response.json({ token: "ghs_x", expires_at: "2026-11-07T10:00:00Z" }, { status: 201 }),
       "GET /repos/acme/kittu/pulls/7": () => Response.json({ state: "open", merged: false, base: { ref: "main" }, head: { ref: "b", sha: "s", repo: { full_name: "acme/kittu" } } }),
@@ -164,6 +165,23 @@ describe("GitHubApp", () => {
     expect(await g.getPull(7).then(() => null, (e) => e)).toBeInstanceOf(GitHubNoAccess);
     expect(seen.filter((s) => s.url.endsWith("/installation"))).toHaveLength(2); // the 404 forgot the owner's installation; the 422 did not
     expect(seen.some((s) => s.url.endsWith("/pulls/7"))).toBe(false);
+  });
+
+  it("through the code host (codeHostOf), a mint answered 404 or 422 is a no-access error with no 404 status, so the core's change watch never reads it as a gone pull request; a mint that works reads again", async () => {
+    let mint = 404;
+    const { f } = fake({
+      "POST /app/installations/456/access_tokens": () => (mint === 201 ? Response.json({ token: "ghs_r", expires_at: "2099-01-01T00:00:00Z" }, { status: 201 }) : Response.json({}, { status: mint })),
+      "GET /repos/acme/kittu/pulls/7": () => Response.json({ state: "open", merged: false, base: { ref: "main" }, head: { ref: "b", sha: "a".repeat(40), repo: { full_name: "acme/kittu" } } }),
+    });
+    const host = codeHostOf((repo) => app(f, undefined, repo));
+    for (const m of [404, 422]) {
+      mint = m;
+      const e = await host.getChange("acme/kittu", 7).then(() => null, (x) => x);
+      expect(e?.code, String(m)).toBe("no-access");
+      expect(e?.status, String(m)).toBeUndefined();
+    }
+    mint = 201;
+    expect(await host.getChange("acme/kittu", 7)).toEqual({ open: true, merged: false, headSha: "a".repeat(40), private: null });
   });
 
   it("a 404 under a cached read token mints again once: a repository taken out of the App's selection is GitHubNoAccess (422), a missing PR stays a 404", async () => {

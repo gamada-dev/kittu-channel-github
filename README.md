@@ -30,7 +30,7 @@ Nothing here logs a body, a token or a JWT.
 
 ## GitHub App setup
 
-1. A GitHub App with the webhook URL `https://<your Worker>/github-webhook` and a webhook secret. Repository permissions: Pull requests and Checks, read (Metadata is always read). Events: Pull request, Pull request review, Pull request review comment and Check suite (installation events reach every App).
+1. A GitHub App with the webhook URL `https://<your Worker>/github-webhook` and a webhook secret. Repository permissions: Pull requests, Checks and Contents, read (Metadata is always read; the token mint asks for Contents: read). Events: Pull request, Pull request review, Pull request review comment and Check suite (installation events reach every App).
 2. Generate a private key. Install the App on the accounts whose repositories your routes name, after their `route` lines are deployed (an installation on an account no route names is removed).
 
 ## Add it to a Kittu instance
@@ -41,7 +41,7 @@ Nothing here logs a body, a token or a JWT.
    ```
    The line's order matters: the first installed channel that offers a capability (code host, tracker, owner DM, chat home check) is the one the core uses.
 2. **Install.** `bash scripts/plugins.sh --lock hub/channels.lock --dir hub/channels --registry` installs it at that commit into `hub/channels/github/` and regenerates `hub/channels/registry.gen.ts`. `bash scripts/ci.sh` and the Worker's deploy script do this themselves; a deploy installs pinned commits only.
-3. **Secrets and vars** (below) on the Worker, and the webhook URL `https://<your Worker>/github-webhook` in the github app's settings.
+3. **Secrets and vars** (above) on the Worker, and the webhook URL `https://<your Worker>/github-webhook` in the GitHub app's settings.
 4. **Before the commit is pushed**, Kittu's gate can take it from a local clone: `KITTU_PLUGIN_SRC=github=<path of this clone> bash scripts/ci.sh`.
 
 ## Develop

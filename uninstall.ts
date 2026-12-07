@@ -1,4 +1,4 @@
-// CYR-117, the GitHub channel's `uninstall` watch (docs/channel-plugins-design.md §2.3): the App is installable by anyone who finds it, and an installation on a stranger's account would give the hub
+// The GitHub channel's `uninstall` watch: the App is installable by anyone who finds it, and an installation on a stranger's account would give the hub
 // a read token for it, so an installation on an account no `route` line names is removed. The watch lists the App's installations itself (the App JWT, one call per 100), every 15 min and at
 // once when an `installation.created` webhook wakes it, so a lost webhook only delays it. Each installation is judged once (an `app_uninstall` row, never pruned): those created at or after
 // `meta.uninstall_since` (written on the watch's first run; the ones before are left alone). A routed owner is `allowed`; any other is removed (`removed`, or `gone` when GitHub no longer has

@@ -1,4 +1,4 @@
-// The GitHub channel (docs/channel-plugins-design.md §3). The GitHub App's webhooks: the signature, and the body as a stored event that wakes the change watch or the uninstall watch.
+// The GitHub channel. The GitHub App's webhooks: the signature, and the body as a stored event that wakes the change watch or the uninstall watch.
 // No event feeds a task here: a task's pull request is the core's change watch's, which reads it through this channel's code host (the webhook only wakes it, D5); the uninstall watch is
 // ./uninstall.ts. GitHub is no task's origin, so its outbound answers nothing.
 import type { ChannelEvent, ChannelModule, CodeHost, Env, Host, Json } from "./channel-contract.ts";
@@ -113,7 +113,7 @@ const github: ChannelModule = {
       type: "other",
       actor: null,
       ...(change ? { change } : {}),
-      // an installation on an account no route names is removed (CYR-117)
+      // an installation on an account no route names is removed
       ...(event === "installation" && j.action === "created" ? { runWatch: "uninstall" } : {}),
     };
   },

@@ -1,6 +1,6 @@
 // The GitHub channel's App client (the App JWT, the installation of each repository owner, and the installation tokens, in WebCrypto). Tokens are never logged, and no error carries a body.
-// It mints only a read token (checks, pull requests, contents: read; one repository, 1 h); it stays in memory and is minted again on a 401 (the write tokens went with the
-// kittu-link in phase 3). The installation is looked up per owner (D6 of docs/kittu-coordinator-design.md): one App serves every owner it is installed on.
+// It mints only a read token (checks, pull requests, contents: read; one repository, 1 h); it stays in memory and is minted again on a 401; there is no write
+// token. The installation is looked up per owner: one App serves every owner it is installed on.
 
 /** What the code host reads of one pull request, per repository; tests inject a fake. */
 export interface GitHubLike {
@@ -13,7 +13,7 @@ export interface GitHubLike {
   listReviews(n: number): Promise<{ id: number; state: string; body: string; login: string; association: string; submittedAt: string | null }[]>;
 }
 
-/** Thrown when the App has no installation on the repository's owner (D6 of docs/kittu-coordinator-design.md): the change watch marks the row `no-access` and asks again hourly. */
+/** Thrown when the App has no installation on the repository's owner: the change watch marks the row `no-access` and asks again hourly. */
 export class GitHubNoAccess extends Error {
   readonly code = "no-access";
   constructor() {
