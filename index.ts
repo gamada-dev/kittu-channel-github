@@ -1,9 +1,10 @@
 // The GitHub channel. The GitHub App's webhooks: the signature, and the body as a stored event that wakes the change watch or the uninstall watch.
 // No event feeds a task here: a task's pull request is the core's change watch's, which reads it through this channel's code host (the webhook only wakes it, D5), its conversation comments
 // included (an `issue_comment` on a pull request wakes it too); the core decides what a comment is. The code host also posts the core's comments on a pull request (with a write token).
-// The uninstall watch is ./uninstall.ts. GitHub is no task's origin, so its outbound answers nothing.
+// The uninstall watch is ./uninstall.ts, the audit watch ./audit.ts. GitHub is no task's origin, so its outbound answers nothing.
 import type { ChannelEvent, ChannelModule, CodeHost, Env, Host, Json } from "./channel-contract.ts";
 import { appOf, type GitHubLike } from "./client.ts";
+import { AUDIT_EVERY_MS, auditCalls, auditRun, botOf } from "./audit.ts";
 import { appCalls, UNINSTALL_EVERY_MS, uninstallRun } from "./uninstall.ts";
 
 const SECRET = "GITHUB_WEBHOOK_SECRET_JOBS";
@@ -108,7 +109,7 @@ const github: ChannelModule = {
   label: "GitHub",
   webhookSecret: { name: SECRET, perWorkspace: false },
   secrets: [SECRET, "GITHUB_APP_PRIVATE_KEY"],
-  vars: ["GITHUB_APP_ID"],
+  vars: ["GITHUB_APP_ID", "GITHUB_BOT_LOGIN"],
   ready: (env) => [SECRET, "GITHUB_APP_PRIVATE_KEY", "GITHUB_APP_ID"].every((k) => set(env, k)),
   edge: {
     signatureHeaders: ["x-hub-signature-256"],
@@ -147,6 +148,15 @@ const github: ChannelModule = {
       run: async (host, env, now) => {
         const app = appCalls(host, env);
         if (app) await uninstallRun(host, app, now);
+      },
+    },
+    {
+      // the writes the bot account should not make (audit.ts); off while GITHUB_BOT_LOGIN is unset
+      name: "audit", everyMs: AUDIT_EVERY_MS, ready: (_host, env) => set(env, "GITHUB_APP_ID") && set(env, "GITHUB_APP_PRIVATE_KEY") && botOf(env) !== null,
+      run: async (host, env) => {
+        const calls = auditCalls(host, env);
+        const bot = botOf(env);
+        if (calls && bot) await auditRun(host, calls, bot);
       },
     },
   ],
