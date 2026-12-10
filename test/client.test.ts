@@ -331,3 +331,26 @@ describe("the PR conversation: comments read with the read token, posted with a 
     expect(again.seen.filter((s) => s.url.endsWith("/access_tokens"))).toHaveLength(2);
   });
 });
+
+describe("GitHubApp.getPath", () => {
+  it("GETs an absolute path with the repository's read token, minting again once after a 401, and throws the status on a non-2xx", async () => {
+    let mints = 0;
+    let first = true;
+    const { seen, f } = fake({
+      "POST /app/installations/456/access_tokens": () => Response.json({ token: `ghs_${++mints}`, expires_at: "2026-11-07T10:00:00Z" }, { status: 201 }),
+      "GET /users/bot/events/public": () => (first && !(first = false) ? new Response("{}", { status: 401 }) : Response.json([{ id: "1" }])),
+      "GET /repos/acme/kittu/activity": () => new Response("{}", { status: 403 }),
+    });
+    const a = app(f);
+    expect(await a.getPath("/users/bot/events/public?per_page=100")).toEqual([{ id: "1" }]);
+    expect(mints).toBe(2);
+    expect(seen.at(-1)!.headers.get("authorization")).toBe("Bearer ghs_2");
+    await expect(a.getPath("/repos/acme/kittu/activity?actor=bot")).rejects.toMatchObject({ status: 403 });
+  });
+  it("refuses a path that is not absolute, before any call", async () => {
+    const { seen, f } = fake({});
+    const a = app(f);
+    for (const p of ["", "repos/acme/kittu", "@evil.example/x", ".evil.example/x"]) await expect(a.getPath(p)).rejects.toBeInstanceOf(GitHubError);
+    expect(seen).toHaveLength(0);
+  });
+});

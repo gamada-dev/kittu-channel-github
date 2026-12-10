@@ -209,6 +209,12 @@ export class GitHubApp implements GitHubLike {
     return (await this.getRes(path)).json;
   }
 
+  /** GET of an absolute API path (`/repos/...`, `/users/...`) with this repository's read token, minted again once on a 401; the parsed JSON, or a GitHubError (its status only). */
+  async getPath(path: string): Promise<unknown> {
+    if (!path.startsWith("/")) throw new GitHubError(0); // never a host: the path is appended to the API's origin
+    return this.get(path);
+  }
+
   /** The same, with the answer's `Link` header (the pages of a list). */
   private async getRes(path: string): Promise<{ json: any; link: string }> { // eslint-disable-line @typescript-eslint/no-explicit-any
     for (let i = 0; i < 2; i++) {
